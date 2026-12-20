@@ -1,0 +1,37 @@
+```rust src/main.rs
+mod logic;
+
+use std::io::{self, Read};
+
+fn main() {
+    if std::env::args().skip(1).any(|a| a == "--self-test") {
+        logic::self_test();
+        return;
+    }
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let nums: Vec<i64> = input.split_whitespace().map(|t| t.parse().unwrap()).collect();
+    println!("{}", logic::add(nums[0], nums[1]));
+}
+```
+
+```rust src/logic.rs
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+pub fn self_test() {
+    assert_eq!(add(3, 4), 7);
+    assert_eq!(add(-5, 5), 0);
+    assert_eq!(add(0, 0), 0);
+    println!("self-test: 3 passed");
+}
+```
+
+```tests
+[
+  {"name": "simple sum", "stdin": "3 4\n", "expected_stdout": "7"},
+  {"name": "negative and zero", "stdin": "-5 5\n", "expected_stdout": "0"},
+  {"name": "newline separated", "stdin": "10\n20\n", "expected_stdout": "30"}
+]
+```

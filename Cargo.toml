@@ -1,0 +1,25 @@
+[package]
+name = "vibe"
+version = "0.1.0"
+edition = "2021"
+description = "Experiment harness: natural language -> English prompt engineering -> LLM -> Python code -> execute, verify, repair"
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process", "io-util"] }
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+# Embedded Lua 5.4 runtime (vendored = compiled into this binary, no external
+# Lua environment needed to run generated Lua programs).
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
+anyhow = "1"
+# Line editor for the interactive `repl` command: history + arrow keys, pure Rust.
+rustyline = "15"
+# Local wall-clock time (with timezone offset) for the prompt's unstable section,
+# so the model sees the real "now" instead of guessing/fixing a stale date.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+opt-level = 2
+strip = true

@@ -1,0 +1,38 @@
+```python main.py
+import sys
+
+import logic
+
+
+def main() -> None:
+    data = sys.stdin.read().split()
+    a, b = int(data[0]), int(data[1])
+    print(logic.add(a, b))
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv[1:]:
+        logic.self_test()
+    else:
+        main()
+```
+
+```python logic.py
+def add(a: int, b: int) -> int:
+    return a + b
+
+
+def self_test() -> None:
+    assert add(3, 4) == 7
+    assert add(-5, 5) == 0
+    assert add(0, 0) == 0
+    print("self-test: 3 passed")
+```
+
+```tests
+[
+  {"name": "simple sum", "stdin": "3 4\n", "expected_stdout": "7"},
+  {"name": "negative and zero", "stdin": "-5 5\n", "expected_stdout": "0"},
+  {"name": "newline separated", "stdin": "10\n20\n", "expected_stdout": "30"}
+]
+```

@@ -1,0 +1,26 @@
+```rust
+fn total(n: u64) -> u64 {
+    (1..=n).sum()
+}
+
+fn run_self_tests() {
+    assert_eq!(total(100), 5050);
+    assert_eq!(total(1), 1);
+    println!("self-test: 2 passed");
+}
+
+fn main() {
+    if std::env::args().skip(1).any(|a| a == "--self-test") {
+        run_self_tests();
+        return;
+    }
+    println!("{}", total(100));
+}
+```
+
+```tests
+[
+  {"name": "N for 1..100", "stdin": "", "expected_stdout": "5050"},
+  {"name": "same output when stdin is empty", "stdin": "", "expected_stdout": "5050"}
+]
+```

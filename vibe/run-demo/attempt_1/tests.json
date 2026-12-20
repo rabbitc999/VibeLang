@@ -1,0 +1,12 @@
+[
+  {
+    "name": "N for 1..100",
+    "stdin": "",
+    "expected_stdout": "5050"
+  },
+  {
+    "name": "same output with empty stdin",
+    "stdin": "",
+    "expected_stdout": "5050"
+  }
+]

@@ -1,0 +1,35 @@
+```lua
+local function add(a, b)
+    return a + b
+end
+
+local function run_self_tests()
+    assert(add(3, 4) == 7)
+    assert(add(-5, 5) == 0)
+    assert(add(0, 0) == 0)
+    print("self-test: 3 passed")
+end
+
+local function main()
+    local data = io.read("*a")
+    local nums = {}
+    for w in data:gmatch("%S+") do
+        nums[#nums + 1] = tonumber(w)
+    end
+    print(add(nums[1], nums[2]))
+end
+
+if arg ~= nil and arg[1] == "--self-test" then
+    run_self_tests()
+else
+    main()
+end
+```
+
+```tests
+[
+  {"name": "simple sum", "stdin": "3 4\n", "expected_stdout": "7"},
+  {"name": "negative and zero", "stdin": "-5 5\n", "expected_stdout": "0"},
+  {"name": "newline separated", "stdin": "10\n20\n", "expected_stdout": "30"}
+]
+```

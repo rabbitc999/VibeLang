@@ -1,0 +1,90 @@
+# vibe experiment configuration — the single source of truth.
+# Precedence (low -> high): built-in defaults < AI_REPLY_* env vars < this file < CLI flags.
+# Prompt paths are resolved relative to this file's directory.
+# `vibe config` prints the effective configuration (with the api_key masked).
+
+[api]
+# OpenAI-compatible endpoint (base URL up to /v1 is fine; trailing /chat/completions is stripped).
+base_url = "https://api.deepseek.com"
+# Leave empty to use the AI_REPLY_API_KEY environment variable
+# (last resort: ../ai-companion/cli/config.toml).
+api_key = ""
+model = "deepseek-flash"
+temperature = 0.0
+# Maximum output length in tokens (reasoning tokens count toward it while thinking = true).
+# deepseek-flash (V4.1-Flash) hard cap: 384K output / 1M context. 384000 = the ceiling.
+# NOTE: 384K is a CEILING, not a target — the model stops when it is done. But a runaway
+# reply (repetition loop, huge project mode) can burn the full amount; pass
+# --max-tokens 32768 when you want a cheaper guardrail.
+# 0 = do not send the limit (provider default).
+max_tokens = 384000
+# Input context budget in estimated tokens. 0 = no trimming.
+# 1M context minus 384K output = 655360, so input budget + output cap stay within 1M.
+# When the repair conversation would exceed context_window - max_tokens,
+# the oldest repair turns are dropped (system prompt + original request are kept).
+context_window = 655360
+# Thinking / reasoning mode: true sends {"thinking": {"type": "enabled"}},
+# false sends {"thinking": {"type": "disabled"}}.
+thinking = true
+# HTTP timeout per API request, seconds.
+timeout_secs = 180
+
+[generation]
+# Repairs allowed after the first generation; total chances per case = 1 + max_retries.
+# Default 4 -> 5 chances (first generation + up to 4 self-repairs).
+# If a case still fails after all chances, the harness tells the user to adjust the prompt.
+max_retries = 4
+# Wall-clock limit for compiling + running one generated program, seconds.
+timeout_secs = 15
+
+[tests]
+# AI-generated test cases: every reply must end with one ```tests block holding
+# a JSON array of test objects {"name", "stdin", "expected_stdout"}.
+# Set required = false to tolerate replies without that block (ablation runs).
+required = true
+# At least this many AI-generated tests per reply ...
+min_tests = 2
+# ... and at most this many (guards against runaway test lists).
+max_tests = 8
+# Embedded tests inside the program: the harness runs the program with
+# `--self-test` and requires exit code 0, in addition to the external test block.
+embedded = true
+
+[target]
+# python | rust | lua
+# lua runs on the embedded Lua 5.4 runtime (mlua, vendored into this binary):
+# no external Lua toolchain / environment is needed for the lua target.
+language = "python"
+# single  = one source file per reply
+# project = engineering mode: multi-file project (multiple path-tagged code blocks)
+mode = "single"
+# Toolchain locations for the other two languages. They do not have to be on
+# PATH — give an absolute path if the executable lives elsewhere, e.g.
+#   python = "C:/Users/me/AppData/Local/Programs/Python/Python312/python.exe"
+#   rustc  = "C:/Users/me/.cargo/bin/rustc.exe"      (or override with --python / --rustc)
+python = "python"
+rustc = "rustc"
+rust_edition = "2021"
+# Project mode requires at least this many source files (entry file included).
+min_project_files = 2
+
+[prompts]
+python_single = "prompts/python_single.en.md"
+python_project = "prompts/python_project.en.md"
+rust_single = "prompts/rust_single.en.md"
+rust_project = "prompts/rust_project.en.md"
+lua_single = "prompts/lua_single.en.md"
+lua_project = "prompts/lua_project.en.md"
+# Append live facts as a SHORT system message AFTER the stable prompt:
+#   - current local time with timezone, OS/CPU, user, locale, cwd
+#   - toolchain versions: Python & Rust probed via [target].python / .rustc
+#     at runtime; Lua 5.4 + mlua version injected at build time (build.rs)
+#   - program stdout encoding (Windows code page / Unix locale charset), so the
+#     model emits UTF-8 explicitly instead of downgrading non-ASCII output to
+#     English when Chinese/emoji would be captured as mojibake
+# Helps the model answer "what time is it / what OS am I on" correctly instead
+# of guessing, target the installed language versions instead of emitting
+# syntax newer than the runtime, and keep non-ASCII text safe through the
+# UTF-8 capture path. Kept separate so the long stable prompt keeps its cache
+# prefix. Set false to disable (e.g. deterministic A/B comparisons).
+runtime_context = true

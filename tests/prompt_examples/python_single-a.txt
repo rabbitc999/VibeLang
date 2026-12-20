@@ -1,0 +1,35 @@
+```python
+import sys
+
+
+def add(a: int, b: int) -> int:
+    return a + b
+
+
+def run_self_tests() -> None:
+    assert add(3, 4) == 7
+    assert add(-5, 5) == 0
+    assert add(0, 0) == 0
+    print("self-test: 3 passed")
+
+
+def main() -> None:
+    data = sys.stdin.read().split()
+    a, b = int(data[0]), int(data[1])
+    print(add(a, b))
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv[1:]:
+        run_self_tests()
+    else:
+        main()
+```
+
+```tests
+[
+  {"name": "simple sum", "stdin": "3 4\n", "expected_stdout": "7"},
+  {"name": "negative and zero", "stdin": "-5 5\n", "expected_stdout": "0"},
+  {"name": "newline separated", "stdin": "10\n20\n", "expected_stdout": "30"}
+]
+```

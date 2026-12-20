@@ -1,0 +1,29 @@
+```python
+def total(n: int) -> int:
+    return sum(range(1, n + 1))
+
+
+def run_self_tests() -> None:
+    assert total(100) == 5050
+    assert total(1) == 1
+    print("self-test: 2 passed")
+
+
+def main() -> None:
+    print(total(100))
+
+
+if __name__ == "__main__":
+    import sys
+    if "--self-test" in sys.argv[1:]:
+        run_self_tests()
+    else:
+        main()
+```
+
+```tests
+[
+  {"name": "N for 1..100", "stdin": "", "expected_stdout": "5050"},
+  {"name": "same output when stdin is empty", "stdin": "", "expected_stdout": "5050"}
+]
+```

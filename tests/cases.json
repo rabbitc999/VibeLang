@@ -1,0 +1,74 @@
+[
+  {
+    "id": "sum_explicit",
+    "request": "先定义一个变量N，让N=sum(range(1,101))，输出N。",
+    "stdin": "",
+    "expected_stdout": "5050"
+  },
+  {
+    "id": "sum_fuzzy",
+    "request": "N是从1到100的累计和。",
+    "stdin": "",
+    "expected_stdout": "5050"
+  },
+  {
+    "id": "fizzbuzz_1_15",
+    "request": "输出 1 到 15 的 FizzBuzz：能被 3 整除输出 Fizz，能被 5 整除输出 Buzz，能同时被 3 和 5 整除输出 FizzBuzz，否则输出数字本身。",
+    "stdin": "",
+    "expected_stdout": "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz"
+  },
+  {
+    "id": "fib_20",
+    "request": "用递推方式计算斐波那契数列第 20 项（F(1)=1, F(2)=1），输出这个数。",
+    "stdin": "",
+    "expected_stdout": "6765"
+  },
+  {
+    "id": "primes_2_50",
+    "request": "输出 2 到 50 之间所有的质数，每个一行。",
+    "stdin": "",
+    "expected_stdout": "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n31\n37\n41\n43\n47"
+  },
+  {
+    "id": "word_count",
+    "request": "统计字符串 \"the quick brown fox jumps over the lazy dog the fox\" 中每个单词出现的次数，按单词首次出现的顺序输出，每行格式为 \"单词: 次数\"。",
+    "stdin": "",
+    "expected_stdout": "the: 3\nquick: 1\nbrown: 1\nfox: 2\njumps: 1\nover: 1\nlazy: 1\ndog: 1"
+  },
+  {
+    "id": "celsius_to_fahrenheit",
+    "request": "把摄氏温度 0 到 100 每隔 20 度转换成华氏温度（华氏 = 摄氏 × 9 / 5 + 32），每行输出形如 \"C=0 F=32.0\" 的文本。",
+    "stdin": "",
+    "expected_stdout": "C=0 F=32.0\nC=20 F=68.0\nC=40 F=104.0\nC=60 F=140.0\nC=80 F=176.0\nC=100 F=212.0"
+  },
+  {
+    "id": "second_largest",
+    "request": "给定列表 [45, 12, 78, 34, 78, 56]，输出去重后第二大的数。",
+    "stdin": "",
+    "expected_stdout": "56"
+  },
+  {
+    "id": "collatz_27",
+    "request": "从 27 开始反复执行：如果是奇数就乘 3 加 1，如果是偶数就除以 2，直到变成 1。输出一共进行了多少步。",
+    "stdin": "",
+    "expected_stdout": "111"
+  },
+  {
+    "id": "sum_two_stdin",
+    "request": "从标准输入读取两个用空格分隔的整数，输出它们的和。",
+    "stdin": "3 4\n",
+    "expected_stdout": "7"
+  },
+  {
+    "id": "max_stdin",
+    "request": "从标准输入读取一行用空格分隔的整数，输出其中最大的数。",
+    "stdin": "12 45 7 30\n",
+    "expected_stdout": "45"
+  },
+  {
+    "id": "upper_stdin",
+    "request": "从标准输入读取一行文本，输出它的大写形式。",
+    "stdin": "hello lepus\n",
+    "expected_stdout": "HELLO LEPUS"
+  }
+]

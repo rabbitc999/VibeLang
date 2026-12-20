@@ -1,0 +1,22 @@
+[
+  {
+    "name": "N for 1..100",
+    "stdin": "",
+    "expected_stdout": "5050",
+    "actual_stdout": "5050",
+    "exit_code": 0,
+    "timed_out": false,
+    "pass": true,
+    "reason": ""
+  },
+  {
+    "name": "same output with empty stdin",
+    "stdin": "",
+    "expected_stdout": "5050",
+    "actual_stdout": "5050",
+    "exit_code": 0,
+    "timed_out": false,
+    "pass": true,
+    "reason": ""
+  }
+]
