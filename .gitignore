@@ -1,3 +1,11 @@
 /target
 /build
 /results
+
+# --- 本地私有配置 / 密钥（绝不入库）---
+.env
+.env.*
+config.local.toml
+config.*.local.toml
+*.key
+*.pem
