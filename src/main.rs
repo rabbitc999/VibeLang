@@ -39,6 +39,7 @@ const CASES_JSON: &str = include_str!("../tests/cases.json");
 // argument parsing
 // ---------------------------------------------------------------------------
 
+/// 轻量命令行解析结果：`flags` 存带值选项，`bools` 存开关选项，`positional` 存位置参数。
 struct Args {
     flags: HashMap<String, String>,
     bools: HashSet<String>,
@@ -46,6 +47,8 @@ struct Args {
 }
 
 impl Args {
+    /// 解析原始参数：支持 `-o <file>`、`-h`、`--key=value`、`--key value` 及裸开关。
+    /// 已知开关名（bare/help/direct/show-reasoning）不消费下一个参数；其余按位置参数收集。
     fn parse(raw: &[String]) -> Self {
         let mut flags = HashMap::new();
         let mut bools = HashSet::new();
@@ -78,6 +81,7 @@ impl Args {
         }
         Self { flags, bools, positional }
     }
+    /// 返回是否开启了名为 `name` 的开关选项（如 `bare`/`direct`）。
     fn has(&self, name: &str) -> bool {
         self.bools.contains(name)
     }
@@ -87,6 +91,7 @@ impl Args {
 // data model
 // ---------------------------------------------------------------------------
 
+/// 一个基准用例：从 `cases.json` 载入，含 id、自然语言请求、输入 stdin 与期望 stdout。
 #[derive(Deserialize, Clone)]
 struct Case {
     id: String,
@@ -96,10 +101,13 @@ struct Case {
     expected_stdout: String,
 }
 
+/// 从编译期嵌入的 `tests/cases.json` 反序列化全部用例；格式非法时直接 panic。
 fn load_cases() -> Vec<Case> {
     serde_json::from_str(CASES_JSON).expect("tests/cases.json must be valid")
 }
 
+/// 按 `only`（逗号分隔的用例 id）筛选用例；`None` 时返回全部。
+/// 未知 id 被静默忽略，返回顺序与原列表一致。
 fn select_cases(all: &[Case], only: Option<&str>) -> Vec<Case> {
     match only {
         None => all.to_vec(),
@@ -110,6 +118,7 @@ fn select_cases(all: &[Case], only: Option<&str>) -> Vec<Case> {
     }
 }
 
+/// 单次尝试的汇总记录：状态、是否通过、原因、延迟、token 用量、上下文裁剪与测试统计等。
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct AttemptRecord {
     attempt: u32,
@@ -142,6 +151,7 @@ struct TestOutcome {
     reason: String,
 }
 
+/// 一个用例的最终评测结果：汇总各次尝试、构建/运行产物、测试明细与统计信息，用于报告。
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct CaseResult {
     id: String,
@@ -182,6 +192,7 @@ struct CaseResult {
     timestamp: String,
 }
 
+/// 一次 evaluate 流水线的中间结果：是否通过、状态/原因、构建与运行结果、测试明细及产物路径。
 #[derive(Clone, Default)]
 struct Evaluation {
     pass: bool,
@@ -197,11 +208,13 @@ struct Evaluation {
 }
 
 impl Evaluation {
+    /// 返回本次评测中通过的 AI 生成测试数量。
     fn tests_passed(&self) -> usize {
         self.tests.iter().filter(|t| t.pass).count()
     }
 }
 
+/// 根据配置创建聊天客户端，把 `f64` 温度转换为客户端所需的 `f32`。
 fn make_client(cfg: &Config) -> Result<Client> {
     Client::new(
         &cfg.base_url,
@@ -214,6 +227,7 @@ fn make_client(cfg: &Config) -> Result<Client> {
     )
 }
 
+/// 返回形如 `python/single` 的目标描述，用于日志与报告。
 fn target_desc(cfg: &Config) -> String {
     format!("{}/{}", cfg.language.name(), cfg.mode.name())
 }
@@ -222,18 +236,22 @@ fn target_desc(cfg: &Config) -> String {
 // helpers
 // ---------------------------------------------------------------------------
 
+/// 返回项目根目录（委托给 config 模块，尊重 `VIBE_HOME`）。
 fn project_root() -> PathBuf {
     config::project_root()
 }
 
+/// 返回当前 Unix 时间戳（秒）；系统时间异常时回退为 0。
 fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// 返回当前 Unix 时间戳（毫秒）；系统时间异常时回退为 0，用于产物目录命名。
 fn now_millis() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
 
+/// 按字符数截断字符串，超出时追加 `...[truncated]` 标记（按 Unicode 字符计，避免切断多字节）。
 fn truncate(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars).collect();
     if s.chars().count() > max_chars {
@@ -280,6 +298,8 @@ fn print_reasoning(reasoning: &str, full: bool, path: &Path) {
 // verification pipeline
 // ---------------------------------------------------------------------------
 
+/// 判定主运行结果：依次检查运行错误、超时、非零退出码，最后在有 `expected` 时比对 stdout。
+/// 返回 `(是否通过, 状态, 原因)`；`expected` 为 `None` 时只要求程序正常退出（临时请求场景）。
 fn judge_main_run(cfg: &Config, r: &RunOutcome, expected: Option<&str>) -> (bool, String, String) {
     if let Some(err) = &r.error {
         return (false, "exec_error".into(), err.clone());
@@ -312,6 +332,11 @@ fn judge_main_run(cfg: &Config, r: &RunOutcome, expected: Option<&str>) -> (bool
 
 /// Extract -> build -> embedded self-test -> AI tests -> main/oracle run.
 /// Writes generated files, tests.json, tests_report.json, stdout/stderr, compile.log under `adir`.
+///
+/// `cfg` 为当前配置；`raw` 为模型原始回复；`adir` 为本轮产物目录；`expected` 为可选的隐藏期望
+/// stdout（临时请求为 `None`）；`oracle_stdin` 为主运行喂入的标准输入。
+/// 返回 `Evaluation`，任一步失败即提前返回对应状态与原因，不继续后续步骤。
+/// 副作用：在 `adir` 下写出多个产物文件。
 async fn evaluate(
     cfg: &Config,
     raw: &str,
@@ -340,6 +365,7 @@ async fn evaluate(
     let _ = std::fs::write(adir.join("tests.json"), serde_json::to_string_pretty(&prog.tests).unwrap_or_default());
 
     // ---- build ----
+    // 先落盘源文件再编译/解释；构建失败不再运行，直接返回对应状态供反馈给模型。
     let build = runner::build_project(cfg, &prog.files, adir).await;
     ev.files = build.files.clone();
     if let Some(err) = &build.error {
@@ -414,6 +440,7 @@ async fn evaluate(
         });
     }
     let _ = std::fs::write(adir.join("tests_report.json"), serde_json::to_string_pretty(&ev.tests).unwrap_or_default());
+    // 任一 AI 测试失败即判失败，但会在反馈里列出最多两条失败用例帮助模型定位。
     if ev.tests.iter().any(|t| !t.pass) {
         let failed: Vec<&TestOutcome> = ev.tests.iter().filter(|t| !t.pass).collect();
         let passed = ev.tests_passed();
@@ -442,6 +469,9 @@ async fn evaluate(
 /// Message sent back to the model after a failed attempt: the previous reply
 /// plus what went wrong. Never includes the hidden expected output of the
 /// benchmark case; the model's own test expectations may be quoted back.
+///
+/// 关键边界：反馈可引用模型自己写的测试期望与真实诊断，但绝不泄漏用例隐藏的
+/// `expected_stdout`，否则模型可直接抄答案，评测失去意义。
 fn build_feedback(
     cfg: &Config,
     case: &Case,
@@ -567,6 +597,12 @@ fn build_feedback(
 // one case through the real API, with self-repair
 // ---------------------------------------------------------------------------
 
+/// 通过真实 API 跑一个用例，带自修复循环（最多 `total_attempts` 次）。
+///
+/// 每次尝试：裁剪上下文 -> 调用模型 -> 落盘回复与思维链 -> `evaluate` 验证 ->
+/// 记录 `AttemptRecord`；失败则把上一轮回复与诊断作为反馈追加进对话再试。
+/// `bare` 表示基线模式（无系统提示词）；`model_label` 写入报告。返回 `CaseResult` 汇总。
+/// 副作用：在 `out_dir` 下创建 `attempt_N` 目录并复制最后一次的顶层产物。
 async fn run_case_api(
     client: &Client,
     cfg: &Config,
@@ -595,6 +631,7 @@ async fn run_case_api(
         let _ = std::fs::create_dir_all(&adir);
 
         // Context management: drop oldest repair turns if over budget.
+        // 预留 max_tokens 的输出空间，超出时裁掉最早的修复轮次，避免请求超上下文被拒。
         let trimmed = prompt::trim_context(&mut messages, cfg.context_window, cfg.max_tokens);
         any_trimmed |= trimmed;
         let _ = std::fs::write(adir.join("prompt.md"), prompt::flatten(&messages));
@@ -662,6 +699,7 @@ async fn run_case_api(
             break;
         }
         if attempt < total_attempts {
+            // 把失败回复与诊断作为新一轮 user 消息追加，保留 assistant 回复以维持对话连贯。
             let feedback = build_feedback(cfg, case, attempt, total_attempts, &raw, &ev);
             let _ = std::fs::write(adir.join("feedback.txt"), &feedback);
             messages.push(Message::assistant(raw.clone()));
@@ -673,6 +711,7 @@ async fn run_case_api(
     }
 
     // Keep the last attempt's top-level artifacts at the case root.
+    // 方便用户直接查看最终一轮产物，无需深入 attempt_N 子目录。
     if attempts > 0 {
         let last = out_dir.join(format!("attempt_{attempts}"));
         for f in [
@@ -739,6 +778,10 @@ async fn run_case_api(
 // the model under test): single shot, no repair loop.
 // ---------------------------------------------------------------------------
 
+/// 用外部生成好的回复文件跑一个用例（单次，无修复循环），用于验证子代理等产出的回复。
+///
+/// `response_path` 为回复文本文件路径；`out_dir` 为产物目录；`label` 为报告中的模型名。
+/// 文件读不到时返回状态为 `missing_response` 的 `CaseResult` 而非报错，以便批量评测继续。
 async fn run_case_external(
     cfg: &Config,
     case: &Case,
@@ -837,6 +880,7 @@ async fn run_case_external(
 // reporting
 // ---------------------------------------------------------------------------
 
+/// 返回报告中 AI 测试列的文本：无测试块显示 `-`，否则显示 `通过数/总数`。
 fn tests_cell(r: &CaseResult) -> String {
     if r.tests_total == 0 && !r.has_tests_block {
         "-".to_string()
@@ -845,6 +889,7 @@ fn tests_cell(r: &CaseResult) -> String {
     }
 }
 
+/// 返回报告中自测列的文本：`ok`/`FAIL`/`-`（未运行）。
 fn self_test_cell(r: &CaseResult) -> String {
     match r.self_test_pass {
         Some(true) => "ok".to_string(),
@@ -853,6 +898,10 @@ fn self_test_cell(r: &CaseResult) -> String {
     }
 }
 
+/// 将一轮评测结果写入 `summary.json` 与人类可读的 `summary.md` 表格。
+///
+/// `round_dir` 为轮次目录；`round`/`mode_desc`/`model`/`bare` 用于报告头部元信息；
+/// `cfg` 提供目标与测试配置；`results` 为全部用例结果。返回 `Result`，写文件失败时报错。
 #[allow(clippy::too_many_arguments)]
 fn write_round(
     round_dir: &Path,
@@ -953,6 +1002,8 @@ fn write_round(
     Ok(())
 }
 
+/// 在终端打印一轮评测的简表：逐用例状态、尝试次数、token、测试统计，并汇总首次/最终通过数。
+/// 未通过的用例会被单独列出并提示调整提示词。
 fn print_round(round: &str, round_dir: &Path, cfg: &Config, results: &[CaseResult]) {
     let total = results.len();
     let first_pass = results.iter().filter(|r| r.first_attempt_pass).count();
@@ -1002,6 +1053,7 @@ fn print_round(round: &str, round_dir: &Path, cfg: &Config, results: &[CaseResul
 // commands
 // ---------------------------------------------------------------------------
 
+/// 返回完整的命令行帮助文本（子命令、目标/模式、模型/生成参数与环境变量说明）。
 fn usage() -> &'static str {
     "vibe — natural language -> English prompt -> LLM -> Python/Rust code + tests -> build, run & verify
 
@@ -1058,6 +1110,8 @@ ENVIRONMENT
 "
 }
 
+/// 从命令行提取请求文本：优先 `--text`，其次 `--case <id>` 查表，最后取第一个位置参数。
+/// 都缺失时返回错误。`positional[0]` 是子命令名，故实际请求从下标 1 取。
 fn request_from_args(args: &Args) -> Result<String> {
     if let Some(t) = args.flags.get("text") {
         return Ok(t.clone());
@@ -1077,6 +1131,7 @@ fn request_from_args(args: &Args) -> Result<String> {
     bail!("missing request: pass it as an argument, --text, or --case")
 }
 
+/// 返回单行配置摘要（模型、目标、思维链、token 限制、尝试次数、测试配置），用于日志开头。
 fn config_summary(cfg: &Config) -> String {
     format!(
         "model={} target={} thinking={} max_tokens={} context_window={} attempts={} (1+{} retries) tests(required={},min={},max={},embedded={})",
@@ -1099,6 +1154,9 @@ fn config_summary(cfg: &Config) -> String {
 /// There is NO verification here — the answer may be wrong, use with care.
 /// Kept deliberately separate from `run_request` so the default behaviour is
 /// untouched. Shared by `run --direct` and `repl`'s `/direct`.
+///
+/// `cfg` 提供模型/提示词配置，`client` 用于发请求，`request` 为用户请求，`bare` 为基线开关，
+/// `show_reasoning` 控制是否打印完整思维链。副作用：只向终端打印答案，刻意不落盘任何产物。
 async fn direct_answer(cfg: &Config, client: &Client, request: &str, bare: bool, show_reasoning: bool) -> Result<()> {
     let messages = if bare {
         // Baseline escape hatch: literally just the raw request.
@@ -1128,6 +1186,10 @@ async fn direct_answer(cfg: &Config, client: &Client, request: &str, bare: bool,
 /// Generate -> evaluate -> self-repair loop for a single ad-hoc request.
 /// Writes attempt artifacts under `dir` and returns `true` when a program
 /// passed all checks. Shared by `run` and `repl` so both behave identically.
+///
+/// `cfg` 为配置，`client` 为聊天客户端，`request` 为临时请求，`bare` 为基线开关，
+/// `dir` 为产物根目录，`show_reasoning` 控制思维链展示。返回 `Ok(true)` 表示某次尝试全部通过。
+/// 环境问题（解释器/编译器缺失）会以 `exec_error` 提前 bail，因为模型无法修复。
 async fn run_request(
     cfg: &Config,
     client: &Client,
@@ -1239,6 +1301,8 @@ async fn run_request(
     Ok(success)
 }
 
+/// 处理 `vibe run`：加载配置、构建提示词与客户端，随后进入生成/验证/修复循环。
+/// 全部通过后正常结束；用尽尝试仍失败时打印提示并以退出码 2 结束进程。
 async fn cmd_run(args: &Args) -> Result<()> {
     let request = request_from_args(args)?;
     let cfg = config::load(&args.flags)?;
@@ -1248,6 +1312,7 @@ async fn cmd_run(args: &Args) -> Result<()> {
     let total_attempts = cfg.attempts();
 
     // Opt-in direct answer: skip the whole code/verify pipeline.
+    // 快捷路径：direct 模式直接打印文本答案后立即返回，不进入代码生成/验证流程。
     if args.has("direct") {
         println!("{}", config_summary(&cfg));
         println!("request: {request}");
@@ -1279,6 +1344,9 @@ async fn cmd_run(args: &Args) -> Result<()> {
 }
 
 /// REPL commands. Returns `true` when the user asked to quit.
+///
+/// `input` 为以 `/` 开头的命令；`cfg` 与 `direct` 可被命令就地修改（如 `/lang`、`/direct`）。
+/// 返回是否请求退出。未知命令只打印提示，不报错。
 fn repl_command(input: &str, cfg: &mut Config, direct: &mut bool) -> Result<bool> {
     let mut parts = input.trim().split_whitespace();
     let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -1349,6 +1417,9 @@ fn repl_command(input: &str, cfg: &mut Config, direct: &mut bool) -> Result<bool
 /// Interactive REPL: multi-line requests, one request per single-line `.` terminator.
 /// Mirrors the ai-companion CLI's input contract so pasted dialogue is not split
 /// into one request per newline. Each submitted request reuses `run_request`.
+///
+/// 多行正文逐行录入，仅当单独一行输入 `.` 时提交；`/xxx` 命令只在缓冲区为空时生效。
+/// Ctrl-C 清空未提交内容，Ctrl-D 退出。按 `direct` 状态分别走 `direct_answer` 或 `run_request`。
 async fn cmd_repl(args: &Args) -> Result<()> {
     let mut cfg = config::load(&args.flags)?;
     let _ = prompt::system_prompt(&cfg)?; // fail fast if the prompt file is missing
@@ -1443,6 +1514,7 @@ async fn cmd_repl(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// 统计 `dir` 下名称以 `attempt_` 开头的子目录数量；读取失败时返回 0。
 fn count_attempt_dirs(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .map(|rd| {
@@ -1453,6 +1525,8 @@ fn count_attempt_dirs(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
+/// 处理 `vibe eval`：对选中的基准用例逐个调用真实 API 跑完整流程，写入轮次报告并在终端打印。
+/// 支持 `--only` 筛选用例、`--round` 指定轮次名、`--out` 指定结果根目录。
 async fn cmd_eval(args: &Args) -> Result<()> {
     let cfg = config::load(&args.flags)?;
     let _ = prompt::system_prompt(&cfg)?; // fail fast
@@ -1511,6 +1585,8 @@ async fn cmd_eval(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// 处理 `vibe verify`：用外部生成好的回复文件验证用例（单次，无修复循环）。
+/// 回复来源由 `--dir <目录>`（按用例 id 找 `<id>.txt`）或 `--case <id> --response <file>` 指定。
 async fn cmd_verify(args: &Args) -> Result<()> {
     let cfg = config::load(&args.flags)?;
     let _ = prompt::system_prompt(&cfg)?;
@@ -1579,6 +1655,9 @@ async fn cmd_verify(args: &Args) -> Result<()> {
 
 /// Single-shot check of an arbitrary reply file against an explicit expected
 /// stdout (used to validate prompt examples and to debug replies).
+///
+/// 需要 `--response <file>` 与 `--expect <stdout>`；`--expect ""` 表示只检查正常退出，
+/// 不比对输出。`--stdin` 提供运行输入。失败时以退出码 1 结束（环境问题除外）。
 async fn cmd_check(args: &Args) -> Result<()> {
     let cfg = config::load(&args.flags)?;
     let resp = args
@@ -1618,13 +1697,19 @@ async fn cmd_check(args: &Args) -> Result<()> {
 
 /// Drag & drop support: `vibe path/to/script.lua [script args...]` runs the
 /// Lua file directly on the embedded Lua 5.4 runtime (no API call, no model).
+///
+/// 判断 `arg` 是否为以 `.lua` 结尾且实际存在的普通文件，用于识别拖放/直接运行场景。
 fn is_lua_file(arg: &str) -> bool {
     let p = Path::new(arg);
     arg.to_ascii_lowercase().ends_with(".lua") && p.is_file()
 }
 
+/// 在内嵌 Lua 运行时中执行 `file`，把 `script_args` 作为脚本参数传入，并转发 stdout/stderr。
+/// 超时（配置中的 `run_timeout_secs`）返回 124，运行错误返回 1，否则返回脚本退出码。
+/// `proj` 取文件所在目录，以便脚本内的 `require` 能解析同目录模块。
 fn run_lua_file(file: &str, script_args: &[String]) -> i32 {
     let path = Path::new(file);
+    // 无父目录（如直接给文件名）时用当前目录作为项目根。
     let proj = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.to_string());
     let timeout = config::load(&HashMap::new()).map(|c| c.run_timeout_secs).unwrap_or(15).max(1);
@@ -1654,6 +1739,8 @@ fn run_lua_file(file: &str, script_args: &[String]) -> i32 {
     r.exit_code.unwrap_or(0)
 }
 
+/// 程序主逻辑：解析参数并处理帮助/直接运行 `.lua` 文件/各子命令的分发。
+/// 无参数或 `help` 时打印用法；未知子命令返回错误。返回 `Result`，由 `main` 统一处理错误退出。
 async fn real_main() -> Result<()> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.is_empty() {
@@ -1749,6 +1836,7 @@ async fn real_main() -> Result<()> {
     }
 }
 
+/// 程序入口：调用 `real_main`，出错时打印错误链并以退出码 1 结束进程。
 #[tokio::main]
 async fn main() {
     if let Err(e) = real_main().await {

@@ -28,15 +28,22 @@ pub struct RunOutcome {
     pub error: Option<String>,
 }
 
+/// 返回编译产物文件名（Windows 带 `.exe` 后缀，其它平台不带）。
 fn exe_name() -> &'static str {
     if cfg!(windows) { "program.exe" } else { "program" }
 }
 
+/// 启动子进程、异步喂入 `stdin_data` 并捕获 stdout/stderr，带超时保护。
+///
+/// `cmd` 为已配置好的命令；`timeout` 为等待退出的最长时间。返回五元组：
+/// `(退出码, stdout, stderr, 是否超时, 启动/等待错误)`。超时会杀掉进程；
+/// stdin 在写完后关闭，确保读取方能看到 EOF。
 async fn capture_with_timeout(
     mut cmd: tokio::process::Command,
     stdin_data: &str,
     timeout: Duration,
 ) -> (Option<i32>, String, String, bool, Option<String>) {
+    // kill_on_drop 保证 future 被取消/超时时子进程不会残留。
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -111,6 +118,7 @@ pub async fn build_project(cfg: &Config, files: &[CodeFile], workdir: &Path) -> 
         let entry = cfg.entry_file();
         let exe = proj.join(exe_name());
         let mut cmd = tokio::process::Command::new(&cfg.rustc);
+        // 直接用 rustc 编译（不经 Cargo），仅依赖标准库；-O 开启优化以免测试超时。
         cmd.arg("--edition")
             .arg(&cfg.rust_edition)
             .arg("-O")
@@ -186,6 +194,7 @@ pub fn normalize_output(s: &str) -> String {
     lines.join("\n")
 }
 
+/// 比较两个输出是否一致：先各自 `normalize_output`，忽略换行风格与行尾空白差异。
 pub fn outputs_match(actual: &str, expected: &str) -> bool {
     normalize_output(actual) == normalize_output(expected)
 }

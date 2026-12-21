@@ -90,6 +90,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     n + (ascii_run + 3) / 4
 }
 
+/// 估算整段对话的 token 数：各消息正文估算值之和，每条额外加 4 作为角色/分隔符开销。
 pub fn estimate_messages_tokens(messages: &[Message]) -> usize {
     messages.iter().map(|m| estimate_tokens(&m.content) + 4).sum()
 }
@@ -110,6 +111,7 @@ pub fn trim_context(messages: &mut Vec<Message>, context_window: u32, reserve_ou
     // Pinned prefix: all leading system messages (stable prompt + optional
     // runtime-context block) plus the original user request. Never dropped.
     let mut base = 0usize;
+    // 固定前缀：开头的全部系统消息（稳定提示词 + 运行时上下文）。
     while base < messages.len() && messages[base].role == Role::System {
         base += 1;
     }
@@ -117,6 +119,7 @@ pub fn trim_context(messages: &mut Vec<Message>, context_window: u32, reserve_ou
         base += 1; // include the first user request in the pinned prefix
     }
     let mut trimmed = false;
+    // 每次成对删除最早的 (assistant 回复, user 反馈)，保证对话仍以 user 结尾。
     while estimate_messages_tokens(messages) > budget && messages.len() > base + 2 {
         // Drop the oldest repair turn: assistant reply followed by feedback.
         messages.drain(base..base + 2);
@@ -129,16 +132,19 @@ pub fn trim_context(messages: &mut Vec<Message>, context_window: u32, reserve_ou
 mod tests {
     use super::*;
 
+    /// 测试辅助：用指定角色与内容快速构造一条消息。
     fn msg(role: Role, content: &str) -> Message {
         Message { role, content: content.to_string() }
     }
 
+    /// 验证 ASCII 与非 ASCII 文本的 token 估算量级。
     #[test]
     fn token_estimate_basics() {
         assert!(estimate_tokens("hello world") >= 2);
         assert!(estimate_tokens("你好世界") >= 4);
     }
 
+    /// 验证超预算时只删除最早的修复轮次，保留固定前缀与最新一轮。
     #[test]
     fn trims_oldest_turns_but_keeps_prefix() {
         let mut msgs = vec![
@@ -159,6 +165,7 @@ mod tests {
         assert!(msgs[3].content.starts_with('d'));
     }
 
+    /// 验证精简时两条系统消息（稳定提示词 + 运行时上下文）都被保留。
     #[test]
     fn keeps_both_system_messages_when_trimming() {
         // stable prompt + runtime-context (two system messages) + first user
@@ -182,6 +189,7 @@ mod tests {
         assert!(msgs[4].content.starts_with('d'));
     }
 
+    /// 验证预算充足或上下文窗口为 0（禁用精简）时不删除任何消息。
     #[test]
     fn no_trim_when_within_budget_or_disabled() {
         let mut msgs = vec![msg(Role::User, "request"), msg(Role::Assistant, "x"), msg(Role::User, "y")];

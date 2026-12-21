@@ -13,6 +13,7 @@
 use crate::config::{Language, Mode};
 use serde::{Deserialize, Serialize};
 
+/// 一个生成源文件：`path` 为项目内相对路径，`code` 为文件正文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeFile {
     pub path: String,
@@ -30,6 +31,7 @@ pub struct TestSpec {
     pub expected_stdout: String,
 }
 
+/// 从回复中提取的完整结果：源文件列表、测试用例列表，以及是否出现 ```tests 块。
 #[derive(Debug, Clone)]
 pub struct ExtractedProgram {
     pub files: Vec<CodeFile>,
@@ -37,6 +39,8 @@ pub struct ExtractedProgram {
     pub has_tests_block: bool,
 }
 
+/// 解析围栏时得到的原始代码块：`info_first` 为首个标签，`lang`/`path` 为识别出的语言与路径，
+/// `body` 为去除了首尾空行的正文。
 #[derive(Debug, Clone)]
 struct RawBlock {
     info_first: String,
@@ -45,6 +49,7 @@ struct RawBlock {
     body: String,
 }
 
+/// 把围栏标签（如 `rust`/`rs`/`python`/`lua54`）识别为语言枚举，无法识别返回 `None`。
 fn block_lang(token: &str) -> Option<Language> {
     let t = token.to_ascii_lowercase();
     if t.contains("rust") || t == "rs" {
@@ -58,6 +63,7 @@ fn block_lang(token: &str) -> Option<Language> {
     }
 }
 
+/// 返回某语言单文件模式的默认入口路径（同时用于工程模式校验）。
 fn default_entry(language: Language) -> &'static str {
     match language {
         Language::Python => "main.py",
@@ -66,6 +72,7 @@ fn default_entry(language: Language) -> &'static str {
     }
 }
 
+/// 判断围栏标签是否为测试块标记（`tests`/`testcases`/`tests-json` 等别名）。
 fn is_tests_tag(token: &str) -> bool {
     matches!(
         token.to_ascii_lowercase().as_str(),
@@ -73,6 +80,7 @@ fn is_tests_tag(token: &str) -> bool {
     )
 }
 
+/// 判断围栏标签是否属于非代码内容（`json`/`text`/`bash`/`md` 等），以便过滤掉说明性块。
 fn is_non_code_tag(token: &str) -> bool {
     matches!(
         token.to_ascii_lowercase().as_str(),
@@ -80,7 +88,10 @@ fn is_non_code_tag(token: &str) -> bool {
     )
 }
 
+/// 扫描原始回复中的 Markdown 围栏，提取所有非空代码块为 `RawBlock`。
+/// 容忍围栏外的散文与别名标签；未闭合的围栏以到文末为正文处理。
 fn parse_blocks(raw: &str) -> Vec<RawBlock> {
+    // 统一换行符，避免 CRLF 干扰按行解析。
     let text = raw.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.split('\n').collect();
     let mut blocks = Vec::new();
@@ -93,6 +104,7 @@ fn parse_blocks(raw: &str) -> Vec<RawBlock> {
             let first = tokens.next().unwrap_or("").trim_matches(|c| c == '"' || c == '\'').to_string();
             let lang = block_lang(&first);
             // A path hint is a later token that looks like a file path.
+            // 用"含 . 或 / 且不含 ="启发式识别路径，避开 `key=value` 形式的标签参数。
             let path = tokens
                 .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == ','))
                 .find(|t| !t.is_empty() && (t.contains('.') || t.contains('/')) && !t.contains('='))
@@ -122,6 +134,10 @@ fn parse_blocks(raw: &str) -> Vec<RawBlock> {
 }
 
 /// Whether `path` is a safe relative path inside the project directory.
+///
+/// 统一反斜杠为正斜杠后校验：拒绝绝对路径、盘符、`..` 越界及非法字符，
+/// 同时忽略 `.` 与空段。返回规范化后的相对路径，或描述原因的 `Err`。
+/// 这是防止模型输出写坏项目目录之外文件的关键安全检查。
 fn safe_relative_path(path: &str) -> Result<String, String> {
     let p = path.replace('\\', "/");
     let p = p.trim();
@@ -143,6 +159,8 @@ fn safe_relative_path(path: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// 解析 ```tests 块为 `TestSpec` 列表：必须是合法 JSON 数组，且数量在 `[min_tests, max_tests]` 内。
+/// 空名字的用例会被补上 `test N`。错误以 `(status, reason)` 形式返回，status 固定为 `tests_error`。
 fn parse_tests_block(body: &str, min_tests: usize, max_tests: usize) -> Result<Vec<TestSpec>, (String, String)> {
     let mut tests: Vec<TestSpec> = serde_json::from_str(body).map_err(|e| {
         (
@@ -209,6 +227,8 @@ pub fn extract_program(
     };
 
     // ---- source blocks ----
+    // 只保留非测试、非说明性、且语言标记与目标一致（或未标记）的代码块。
+    // 未标记语言的块也纳入，以兼容模型省略标签的情况。
     let candidates: Vec<&RawBlock> = blocks
         .iter()
         .filter(|b| !is_tests_tag(&b.info_first) && !is_non_code_tag(&b.info_first))
@@ -225,6 +245,7 @@ pub fn extract_program(
     let files: Vec<CodeFile> = match mode {
         Mode::Single => {
             // Prefer a block explicitly tagged with the requested language.
+            // 单文件模式取第一个显式标记目标语言的块，否则退回第一个候选。
             let chosen = candidates
                 .iter()
                 .find(|b| b.lang == Some(language))
@@ -250,6 +271,7 @@ pub fn extract_program(
                     }
                 };
                 let path = safe_relative_path(&raw_path).map_err(|e| ("structure_error".to_string(), e))?;
+                // 同一路径的多个块以最后一个为准（模型可能重复给出同一文件）。
                 if let Some(existing) = out.iter_mut().find(|f| f.path == path) {
                     existing.code = b.body.clone();
                 } else {
@@ -290,10 +312,12 @@ mod tests {
 
     const GOOD_TESTS: &str = "```tests\n[{\"name\":\"a\",\"stdin\":\"\",\"expected_stdout\":\"1\"},{\"name\":\"b\",\"stdin\":\"\",\"expected_stdout\":\"2\"}]\n```";
 
+    /// 测试辅助：以 Rust 单文件模式、需 2..=8 个测试提取程序。
     fn extract_single_rust(raw: &str) -> Result<ExtractedProgram, (String, String)> {
         extract_program(raw, Language::Rust, Mode::Single, 2, true, 2, 8)
     }
 
+    /// 验证单个 Python 代码块加测试块能正确提取出文件与用例。
     #[test]
     fn single_python_block_plus_tests() {
         let raw = format!("```python\nprint(1)\n```\n{GOOD_TESTS}");
@@ -304,6 +328,7 @@ mod tests {
         assert!(p.has_tests_block);
     }
 
+    /// 验证测试块不会被误当作源代码块。
     #[test]
     fn tests_block_is_not_mistaken_for_code() {
         let raw = format!("{GOOD_TESTS}\n```rust\nfn main() {{}}\n```");
@@ -313,6 +338,7 @@ mod tests {
         assert!(p.files[0].code.contains("fn main"));
     }
 
+    /// 验证必需模式下缺少测试块报 tests_error，可选模式下则容忍。
     #[test]
     fn missing_tests_block_is_tests_error_when_required() {
         let raw = "```rust\nfn main() {}\n```";
@@ -324,6 +350,7 @@ mod tests {
         assert!(p.tests.is_empty());
     }
 
+    /// 验证测试块 JSON 非法、缺字段或数量不足时均报 tests_error。
     #[test]
     fn invalid_json_or_too_few_tests() {
         let raw = "```rust\nfn main() {}\n```\n```tests\n[{\"name\":\"a\"}]\n```";
@@ -340,6 +367,7 @@ mod tests {
         assert!(err.1.contains("at least 2"));
     }
 
+    /// 验证测试用例数量超过上限时报 tests_error。
     #[test]
     fn tests_over_max_rejected() {
         let many: Vec<&str> = (0..9).map(|_| "{\"expected_stdout\":\"1\"}").collect();
@@ -349,6 +377,7 @@ mod tests {
         assert!(err.1.contains("at most 8"));
     }
 
+    /// 验证工程模式下多文件 Rust 块按路径提取，并同时提取测试。
     #[test]
     fn project_multifile_rust_with_tests() {
         let raw = format!(
@@ -362,6 +391,7 @@ mod tests {
         assert_eq!(p.tests.len(), 2);
     }
 
+    /// 验证工程模式拒绝缺少路径标签或文件数不足的回复。
     #[test]
     fn project_rejects_missing_path_and_too_few_files() {
         let raw = format!("```python\nprint(1)\n```\n```python logic.py\nx = 1\n```\n{GOOD_TESTS}");
@@ -373,6 +403,7 @@ mod tests {
         assert_eq!(err.0, "structure_error");
     }
 
+    /// 验证工程模式拒绝 `..` 越界与盘符绝对路径等不安全文件路径。
     #[test]
     fn project_rejects_unsafe_paths() {
         let raw = format!("```python ../evil.py\nprint(1)\n```\n```python main.py\nprint(2)\n```\n{GOOD_TESTS}");
@@ -384,6 +415,7 @@ mod tests {
         assert_eq!(err.0, "structure_error");
     }
 
+    /// 验证只有错误语言代码块时返回 no_code。
     #[test]
     fn wrong_language_is_no_code() {
         let raw = format!("```python\nprint(1)\n```\n{GOOD_TESTS}");
@@ -391,6 +423,7 @@ mod tests {
         assert_eq!(err.0, "no_code");
     }
 
+    /// 验证测试对象缺省字段：`name` 补为 `test N`、`stdin` 补为空串。
     #[test]
     fn tests_block_fields_default() {
         let raw = "```rust\nfn main() {}\n```\n```tests\n[{\"expected_stdout\":\"1\"},{\"stdin\":\"3 4\",\"expected_stdout\":\"7\"}]\n```";

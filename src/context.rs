@@ -71,6 +71,9 @@ pub fn collect() -> Vec<(String, String)> {
 }
 
 /// Render the unstable section as Markdown to append to the system prompt.
+///
+/// `cfg` 提供 `runtime_context` 开关与工具链路径。返回可直接附加到系统提示词后的 Markdown 文本；
+/// 当开关关闭或无事实可收集时返回空串。无副作用（工具链探测结果按进程缓存）。
 pub fn render(cfg: &crate::config::Config) -> String {
     if !cfg.runtime_context {
         return String::new();
@@ -111,6 +114,7 @@ pub fn render(cfg: &crate::config::Config) -> String {
 /// Versions of the toolchains the generated code will actually run on.
 /// Probed once per process (config is fixed for a REPL session) and cached.
 fn toolchain_facts(cfg: &crate::config::Config) -> Vec<(String, String)> {
+    // 探测外部工具较慢，用 OnceLock 在进程内只做一次（REPL 会话中配置固定）。
     static CACHE: OnceLock<Vec<(String, String)>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
@@ -190,10 +194,12 @@ fn local_now() -> Option<(String, String)> {
     let now = chrono::Local::now();
     let ts = now.format("%Y-%m-%d %H:%M:%S").to_string();
     let offset = now.format("%:z").to_string(); // e.g. +08:00, Z for UTC
+    // UTC 的 `%:z` 输出 "Z"，统一改成 "+00:00" 以保持偏移格式一致。
     let offset = if offset == "Z" { "+00:00".to_string() } else { offset };
     Some((ts, offset))
 }
 
+/// 将 `std::env::consts::OS` 的平台标识转成友好的展示名称（如 windows -> Windows）。
 fn os_name() -> String {
     let os = std::env::consts::OS;
     match os {
@@ -256,6 +262,8 @@ fn stdout_encoding() -> Option<String> {
     None
 }
 
+/// 按 `names` 顺序返回第一个非空环境变量的值（已 trim）；全为空则返回 `None`。
+/// 用于兼容不同平台上表示同一含义的多个变量名（如 USERNAME/USER）。
 fn first_nonempty(names: &[&str]) -> Option<String> {
     names
         .iter()
@@ -300,6 +308,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// 验证本地时间戳格式（19 字符、含 - 与 :）与 UTC 偏移的正负号。
     #[test]
     fn local_now_has_expected_shape() {
         let (ts, off) = local_now().unwrap();
@@ -308,6 +317,7 @@ mod tests {
         assert!(off.starts_with('+') || off.starts_with('-'), "offset = {off}");
     }
 
+    /// 验证 collect() 至少包含时间、操作系统与架构三项核心事实。
     #[test]
     fn collect_has_core_facts() {
         let facts = collect();
@@ -320,6 +330,7 @@ mod tests {
         assert!(keys.contains_key("Architecture"));
     }
 
+    /// 验证 stdout_encoding() 在有结果时返回非空描述（允许在精简系统上为 None）。
     #[test]
     fn stdout_encoding_is_reasonable_when_present() {
         // Best-effort probe: on a real machine it should return a non-empty
@@ -330,6 +341,7 @@ mod tests {
         }
     }
 
+    /// 验证开启运行时上下文时，渲染文本包含编码指引与 UTF-8 关键字。
     #[test]
     fn render_mentions_encoding_when_context_on() {
         let mut cfg = crate::config::default_config();
@@ -339,6 +351,7 @@ mod tests {
         assert!(text.contains("UTF-8"), "render = {text}");
     }
 
+    /// 验证工具不存在时 tool_version() 优雅降级返回 None。
     #[test]
     fn tool_version_parses_first_line() {
         // Cross-platform: use the current exe with a harmless flag is fragile,
@@ -346,6 +359,7 @@ mod tests {
         assert!(tool_version("definitely-not-a-real-tool-xyz", &["--version"]).is_none());
     }
 
+    /// 验证工具链事实始终包含内嵌 Lua 条目及其 mlua 版本。
     #[test]
     fn toolchain_facts_always_has_lua() {
         let cfg = crate::config::default_config();

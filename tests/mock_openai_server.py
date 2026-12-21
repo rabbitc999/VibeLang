@@ -19,6 +19,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def main() -> int:
+    """启动 mock 服务：解析命令行参数、载入预设回复列表并注册请求处理器。
+
+    --replies 指向一个助手回复文本数组，--log 为请求体追加写入的 JSONL 文件，
+    --state 记录已服务次数（用于按序返回回复，最后一次回复会重复）。
+    返回进程退出码；Ctrl-C 中断时正常返回 0。
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=18080)
     ap.add_argument("--replies", required=True, help="JSON file: list of assistant text replies")
@@ -31,10 +37,18 @@ def main() -> int:
     state_file = args.state or (args.log + ".count")
 
     class Handler(BaseHTTPRequestHandler):
+        """处理聊天补全 POST 请求：记录请求体并按序返回预设的助手回复。"""
+
         def log_message(self, fmt, *a):  # silence default stderr logging
+            """屏蔽默认访问日志，避免测试输出被每条请求刷屏。"""
             pass
 
         def do_POST(self):
+            """处理一次补全请求：校验路径、记录请求体、按调用次数取回复并返回 OpenAI 风格 JSON。
+
+            非 `/chat/completions` 路径返回 404；请求体无法解析为 JSON 时以 `{"_raw": ...}` 记录。
+            副作用：追加请求日志、更新状态计数文件（记录已调用次数）。
+            """
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 self.send_response(404)
                 self.end_headers()
@@ -55,7 +69,9 @@ def main() -> int:
                     count = int(sf.read().strip() or "0")
             except Exception:
                 count = 0
+            # 按调用次数依次取回复；用 min 钳制，使最后一条回复在后续调用中重复。
             reply = replies[min(count, len(replies) - 1)]
+            # 计数递增并落盘，保证多次请求间能延续回复序列（模拟多轮修复）。
             with open(state_file, "w", encoding="utf-8") as sf:
                 sf.write(str(count + 1))
 

@@ -9,6 +9,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// 一次 Lua 运行的宿主 I/O 状态：模拟的 stdin 字节流及读取位置、捕获的 stdout/stderr、
+/// 以及 `os.exit` 设置的退出码。通过 `Rc<RefCell<_>>` 在宿主函数间共享。
 #[derive(Default)]
 struct IoState {
     stdin: Vec<u8>,
@@ -18,6 +20,7 @@ struct IoState {
     exit_code: Option<i32>,
 }
 
+/// 一次 Lua 程序执行的结果：退出码、捕获的 stdout/stderr、是否超时，以及运行时错误信息。
 pub struct LuaRun {
     pub exit_code: Option<i32>,
     pub stdout: String,
@@ -26,6 +29,8 @@ pub struct LuaRun {
     pub error: Option<String>,
 }
 
+/// 把一个 Lua 值转成用于打印的文本：基础类型直接格式化，其余调用全局 `tostring`
+/// 以尊重 `__tostring` 元方法，行为与 Lua 的 `print` 一致。
 fn to_display(lua: &Lua, v: &Value) -> mlua::Result<String> {
     match v {
         Value::String(s) => Ok(s.to_str()?.to_string()),
@@ -51,6 +56,8 @@ fn format_lua_number(n: f64) -> String {
     }
 }
 
+/// 从模拟 stdin 的当前位置读取一行：推进 `st.pos`，去掉行尾 `\r`，
+/// `keep_newline=true` 时保留 `\n`（对应 `io.read("L")`）；到达末尾返回 `None`。
 fn read_line(st: &mut IoState, keep_newline: bool) -> Option<String> {
     if st.pos >= st.stdin.len() {
         return None;
@@ -76,6 +83,11 @@ fn read_line(st: &mut IoState, keep_newline: bool) -> Option<String> {
 }
 
 /// Run `entry` (relative to `proj`) inside the embedded Lua VM.
+///
+/// `proj` 为项目根目录，`entry` 为入口文件相对路径，`args` 为脚本参数（设置到全局 `arg`，
+/// `arg[0]` 为入口名），`stdin_data` 为模拟标准输入，`timeout` 为执行超时。
+/// 返回 `LuaRun`：替换 `print`/`io.read` 等宿主函数以捕获输出，并用指令钩子限制运行时间。
+/// 读不到入口文件或创建 VM 失败时返回带错误信息的 `LuaRun`。
 pub fn run_lua(proj: &Path, entry: &str, args: &[&str], stdin_data: &str, timeout: Duration) -> LuaRun {
     let entry_path = proj.join(entry);
     let code = match std::fs::read_to_string(&entry_path) {
@@ -111,6 +123,7 @@ pub fn run_lua(proj: &Path, entry: &str, args: &[&str], stdin_data: &str, timeou
     let timed_out_flag = Rc::new(Cell::new(false));
     let deadline = Instant::now() + timeout;
     let hook_flag = timed_out_flag.clone();
+    // 每 10 万条指令检查一次时钟：既能在死循环中及时中断，又避免每条指令都取时的开销。
     lua.set_hook(HookTriggers::new().every_nth_instruction(100_000), move |_lua, _dbg| {
         if Instant::now() >= deadline {
             hook_flag.set(true);
@@ -171,6 +184,7 @@ pub fn run_lua(proj: &Path, entry: &str, args: &[&str], stdin_data: &str, timeou
                     "n" => {
                         let bytes = &s.stdin;
                         let mut i = s.pos;
+                        // 模拟 Lua 的数字读取：跳过前导空白，允许一个正负号，再扫描数字与小数点。
                         while i < bytes.len() && (bytes[i] as char).is_ascii_whitespace() {
                             i += 1;
                         }
@@ -251,10 +265,12 @@ pub fn run_lua(proj: &Path, entry: &str, args: &[&str], stdin_data: &str, timeou
             let st = state.clone();
             let f = lua.create_function(move |_lua, code: Option<i32>| {
                 st.borrow_mut().exit_code = Some(code.unwrap_or(0));
+                // 用哨兵错误中断脚本执行；退出码已存入 state，外层据此识别并正常收尾。
                 Err::<(), _>(Error::RuntimeError("__lua_exit__".to_string()))
             })?;
             os.set("exit", f)?;
         }
+        // 屏蔽可执行任意命令/改文件的标准库入口，防止生成脚本破坏宿主环境。
         for name in ["execute", "remove", "rename", "tmpname"] {
             let _ = os.set(name, Value::Nil);
         }
@@ -266,6 +282,7 @@ pub fn run_lua(proj: &Path, entry: &str, args: &[&str], stdin_data: &str, timeou
         }
 
         // package.path -> project directory (for `require("logic")`)
+        // 把模块搜索路径指向项目目录，使多文件工程中的 require 能找到本地模块。
         if let Ok(pkg) = globals.get::<Table>("package") {
             let dir = proj.to_string_lossy().replace('\\', "/");
             let _ = pkg.set("path", format!("{dir}/?.lua;{dir}/?/init.lua"));
@@ -331,6 +348,7 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// 测试辅助：在临时目录创建以 `name` 和进程号命名的独立子目录（先清理旧目录）。
     fn tmpdir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("vibe_lua_test_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -338,6 +356,7 @@ mod tests {
         d
     }
 
+    /// 验证 `io.read("*a")`、print 输出捕获与 `arg[1]` 的 `--self-test` 传参。
     #[test]
     fn print_stdin_and_arg() {
         let d = tmpdir("io");
@@ -358,6 +377,7 @@ if arg and arg[1] == "--self-test" then print("self-test: 1 passed") end
         assert_eq!(r2.stdout, "7\nself-test: 1 passed\n");
     }
 
+    /// 验证工程目录内 `require("logic")` 能按 package.path 找到本地模块。
     #[test]
     fn require_project_module() {
         let d = tmpdir("require");
@@ -368,6 +388,7 @@ if arg and arg[1] == "--self-test" then print("self-test: 1 passed") end
         assert_eq!(r.stdout, "7\n");
     }
 
+    /// 验证断言失败返回非零退出码并带错误信息，死循环能被超时钩子中断。
     #[test]
     fn assertion_failure_is_nonzero_and_timeout_is_caught() {
         let d = tmpdir("fail");
@@ -382,6 +403,7 @@ if arg and arg[1] == "--self-test" then print("self-test: 1 passed") end
         assert_eq!(r.exit_code, Some(1));
     }
 
+    /// 验证脚本调用 `os.exit(3)` 被宿主拦截，退出码被正确记录且不会终止进程。
     #[test]
     fn os_exit_is_contained() {
         let d = tmpdir("exit");

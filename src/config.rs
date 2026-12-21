@@ -22,6 +22,7 @@ pub const HARD_MAX_ATTEMPTS: u32 = 10;
 pub const DEFAULT_API_TIMEOUT_SECS: u64 = 180;
 pub const DEFAULT_RUN_TIMEOUT_SECS: u64 = 15;
 
+/// 目标语言：Python / Rust / Lua（内嵌 5.4），决定提示词、构建与运行方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     Python,
@@ -30,6 +31,8 @@ pub enum Language {
 }
 
 impl Language {
+    /// 把字符串解析为语言枚举，接受别名（如 `py`/`rs`/`lua54`），忽略大小写与首尾空白。
+    /// 未知语言返回错误，错误信息列出期望值。
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "python" | "py" => Ok(Self::Python),
@@ -38,6 +41,7 @@ impl Language {
             other => Err(anyhow!("unsupported language `{other}` (expected python, rust or lua)")),
         }
     }
+    /// 返回该语言的规范名称（小写），用于提示词标签、报告与命令行回显。
     pub fn name(self) -> &'static str {
         match self {
             Self::Python => "python",
@@ -47,6 +51,7 @@ impl Language {
     }
 }
 
+/// 生成模式：Single 为单文件，Project 为多文件工程。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Single,
@@ -54,6 +59,8 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// 把字符串解析为模式枚举，接受别名（如 `one`/`multi`/`engineering`），忽略大小写。
+    /// 未知模式返回错误。
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "single" | "single-file" | "one" => Ok(Self::Single),
@@ -61,6 +68,7 @@ impl Mode {
             other => Err(anyhow!("unsupported mode `{other}` (expected single or project)")),
         }
     }
+    /// 返回该模式的规范名称（小写），用于报告与命令行回显。
     pub fn name(self) -> &'static str {
         match self {
             Self::Single => "single",
@@ -112,10 +120,14 @@ pub struct Config {
 
 impl Config {
     /// Total chances per case: first generation + `max_retries` repairs.
+    /// 每个用例的总尝试次数：首次生成 + `max_retries` 次修复，钳制到 `[1, HARD_MAX_ATTEMPTS]`。
+    /// 无参数，返回合法的尝试次数上限。
     pub fn attempts(&self) -> u32 {
         (self.max_retries + 1).clamp(1, HARD_MAX_ATTEMPTS)
     }
     /// Entry file created/expected for the given language.
+    /// 返回当前语言对应的入口文件路径（Python `main.py`、Rust `src/main.rs`、Lua `main.lua`）。
+    /// 该路径既是构建输入，也是工程模式校验时必须存在的入口文件。
     pub fn entry_file(&self) -> &'static str {
         match self.language {
             Language::Python => "main.py",
@@ -123,6 +135,7 @@ impl Config {
             Language::Lua => "main.lua",
         }
     }
+    /// 根据（语言，模式）组合返回对应的系统提示词文件路径的引用。
     pub fn system_prompt_path(&self) -> &PathBuf {
         match (self.language, self.mode) {
             (Language::Python, Mode::Single) => &self.prompt_python_single,
@@ -133,6 +146,7 @@ impl Config {
             (Language::Lua, Mode::Project) => &self.prompt_lua_project,
         }
     }
+    /// 返回脱敏后的密钥描述：空密钥显示 `(empty)`，否则只显示字符数，不泄露明文。
     pub fn masked_key(&self) -> String {
         if self.api_key.is_empty() {
             "(empty)".to_string()
@@ -146,6 +160,7 @@ impl Config {
 // raw TOML schema (all fields optional so "unset" is distinguishable)
 // ---------------------------------------------------------------------------
 
+/// `config.toml` 的顶层结构；各段均为可选，便于区分"未设置"与显式默认值。
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FileConfig {
@@ -156,6 +171,7 @@ struct FileConfig {
     tests: FileTests,
 }
 
+/// `[api]` 段的原始字段：服务地址、密钥、模型、采样与超时等。
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FileApi {
@@ -169,6 +185,7 @@ struct FileApi {
     timeout_secs: Option<u64>,
 }
 
+/// `[generation]` 段的原始字段：修复重试次数与运行超时。
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FileGeneration {
@@ -176,6 +193,7 @@ struct FileGeneration {
     timeout_secs: Option<u64>,
 }
 
+/// `[target]` 段的原始字段：目标语言、模式、工具链路径与最小文件数。
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FileTarget {
@@ -187,6 +205,7 @@ struct FileTarget {
     min_project_files: Option<usize>,
 }
 
+/// `[tests]` 段的原始字段：是否必须提供测试用例、数量范围与是否内嵌自测。
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FileTests {
@@ -196,6 +215,7 @@ struct FileTests {
     embedded: Option<bool>,
 }
 
+/// `[prompts]` 段的原始字段：各（语言，模式）组合的提示词路径及运行时上下文开关。
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FilePrompts {
@@ -212,6 +232,7 @@ struct FilePrompts {
 // loading
 // ---------------------------------------------------------------------------
 
+/// 构造内置默认配置（最低优先级）；提示词路径为相对路径，稍后按配置目录解析。
 pub(crate) fn default_config() -> Config {
     Config {
         base_url: "https://api.deepseek.com".to_string(),
@@ -246,6 +267,7 @@ pub(crate) fn default_config() -> Config {
     }
 }
 
+/// 返回项目根目录：优先取环境变量 `VIBE_HOME`，否则用编译时的 crate 清单目录。
 pub fn project_root() -> PathBuf {
     if let Ok(p) = std::env::var("VIBE_HOME") {
         return PathBuf::from(p);
@@ -253,10 +275,13 @@ pub fn project_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// 读取环境变量 `name`，为空或不存在时返回 `None`（用于区分"未设置"）。
 fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// 解析布尔字符串：`on/true/yes/1/enabled` 为真，`off/false/no/0/disabled` 为假，其余报错。
+/// 忽略大小写与首尾空白。
 fn parse_bool(s: &str) -> Result<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "on" | "yes" | "enabled" => Ok(true),
@@ -266,6 +291,11 @@ fn parse_bool(s: &str) -> Result<bool> {
 }
 
 /// Resolve the configuration from defaults, environment, `config.toml` and CLI flags.
+///
+/// `flags` 为命令行选项（含 `config` 路径），优先级从低到高依次为：内置默认 ->
+/// `AI_REPLY_*` 环境变量 -> `config.toml` -> 命令行标志。返回完全解析后的 `Config`；
+/// 读取或解析配置文件失败时返回错误。相对提示词路径会按配置文件目录解析。
+/// 副作用：可能读取磁盘配置文件与环境变量。
 pub fn load(flags: &HashMap<String, String>) -> Result<Config> {
     let mut c = default_config();
 
@@ -286,6 +316,7 @@ pub fn load(flags: &HashMap<String, String>) -> Result<Config> {
     }
 
     // 2) config.toml
+    // 配置文件按 "--config" > "$VIBE_CONFIG" > 项目根目录 config.toml 的顺序查找。
     let cfg_path: Option<PathBuf> = flags
         .get("config")
         .filter(|s| !s.is_empty())
@@ -313,6 +344,7 @@ pub fn load(flags: &HashMap<String, String>) -> Result<Config> {
     apply_flags(&mut c, flags)?;
 
     // Prompt paths are relative to the config directory unless absolute.
+    // 以配置文件所在目录为基准解析相对路径，保证换工作目录时提示词仍可定位。
     let dir = c.config_dir.clone();
     for p in [
         &mut c.prompt_python_single,
@@ -338,6 +370,8 @@ pub fn load(flags: &HashMap<String, String>) -> Result<Config> {
     Ok(c)
 }
 
+/// 把 `config.toml` 的反序列化结果合并进 `c`（仅覆盖显式设置的字段）。
+/// 会校验重试次数上限、钳制温度/超时等数值；超限时返回错误。
 fn apply_file_config(c: &mut Config, f: FileConfig) -> Result<()> {
     let a = f.api;
     if let Some(v) = a.base_url {
@@ -373,6 +407,7 @@ fn apply_file_config(c: &mut Config, f: FileConfig) -> Result<()> {
 
     let g = f.generation;
     if let Some(v) = g.max_retries {
+        // 总机会 = 1 + 重试次数，必须不超过硬上限，防止无限修复循环。
         if v as u64 + 1 > HARD_MAX_ATTEMPTS as u64 {
             return Err(anyhow!(
                 "generation.max_retries = {v} is too large (total chances must be <= {HARD_MAX_ATTEMPTS})"
@@ -453,6 +488,8 @@ fn apply_file_config(c: &mut Config, f: FileConfig) -> Result<()> {
     Ok(())
 }
 
+/// 命令行标志合并进 `c`（最高优先级）：仅接受非空值，解析失败时返回带标志名的错误。
+/// `max-attempts` 是 `max-retries` 的别名（总次数 = 1 + 重试），最终仍校验总次数上限。
 fn apply_flags(c: &mut Config, flags: &HashMap<String, String>) -> Result<()> {
     let get = |k: &str| flags.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
     if let Some(v) = get("base-url") {
@@ -511,6 +548,9 @@ fn apply_flags(c: &mut Config, flags: &HashMap<String, String>) -> Result<()> {
 }
 
 /// Effective configuration rendered as TOML (api_key masked); for `vibe config`.
+///
+/// `c` 为当前有效配置；返回可读的 TOML 文本，`api_key` 仅显示脱敏描述，
+/// 并附带当前目标实际使用的系统提示词路径。无副作用。
 pub fn render_toml(c: &Config) -> String {
     let mut s = String::new();
     s.push_str("# effective configuration (api_key masked)\n");
@@ -561,6 +601,8 @@ pub fn render_toml(c: &Config) -> String {
 // ai-companion fallback (only used when no api_key is configured anywhere else)
 // ---------------------------------------------------------------------------
 
+/// 兜底读取相邻 `ai-companion` 项目的配置，仅在其它来源都未提供 api_key 时使用。
+/// 依次尝试若干候选路径，返回 `(base_url, api_key, model, temperature)`；都失败则为 `None`。
 fn load_ai_companion_config() -> Option<(String, String, String, f64)> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     candidates.push(project_root().join("..").join("ai-companion").join("cli").join("config.toml"));
@@ -575,6 +617,8 @@ fn load_ai_companion_config() -> Option<(String, String, String, f64)> {
     None
 }
 
+/// 用逐行扫描（非 TOML 库）从文本中解析 `[api]` 段的 base_url/api_key/model/temperature。
+/// 仅当 base_url 与 api_key 都非空时返回四元组，否则 `None`；model/temperature 有默认值。
 fn parse_api_section(text: &str) -> Option<(String, String, String, f64)> {
     let mut in_api = false;
     let mut base = None;
@@ -592,6 +636,7 @@ fn parse_api_section(text: &str) -> Option<(String, String, String, f64)> {
         }
         if let Some((k, v)) = l.split_once('=') {
             let k = k.trim();
+            // 手工去掉行内注释与两端引号，避免因格式差异依赖严格的 TOML 解析。
             let v = v.split('#').next().unwrap_or("").trim().trim_matches('"').to_string();
             match k {
                 "base_url" => base = Some(v),
@@ -614,6 +659,7 @@ fn parse_api_section(text: &str) -> Option<(String, String, String, f64)> {
 mod tests {
     use super::*;
 
+    /// 验证布尔字符串与语言/模式别名的解析行为及错误分支。
     #[test]
     fn bool_and_enum_parsing() {
         assert!(parse_bool("on").unwrap());
@@ -623,6 +669,7 @@ mod tests {
         assert!(Language::parse("go").is_err());
     }
 
+    /// 验证 config.toml 字段覆盖默认值，以及 attempts() 的正确计算。
     #[test]
     fn file_config_overrides_and_attempts() {
         let mut c = default_config();

@@ -10,6 +10,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// 聊天消息的角色；序列化为小写（`system` / `user` / `assistant`），与 OpenAI 协议一致。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -18,6 +19,7 @@ pub enum Role {
     Assistant,
 }
 
+/// 一条聊天消息：由 `role` 与文本内容 `content` 组成。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
@@ -25,12 +27,15 @@ pub struct Message {
 }
 
 impl Message {
+    /// 构造一条系统消息；`text` 为提示内容，可以是 `String` 或 `&str`。
     pub fn system(text: impl Into<String>) -> Self {
         Self { role: Role::System, content: text.into() }
     }
+    /// 构造一条用户消息；`text` 为请求正文。
     pub fn user(text: impl Into<String>) -> Self {
         Self { role: Role::User, content: text.into() }
     }
+    /// 构造一条助手消息；主要用于把上一轮回复回填到对话上下文中。
     pub fn assistant(text: impl Into<String>) -> Self {
         Self { role: Role::Assistant, content: text.into() }
     }
@@ -43,6 +48,7 @@ struct ThinkingParam {
     kind: &'static str,
 }
 
+/// 单次聊天补全的请求体；`max_tokens` 为 `None` 时不序列化（表示不限制）。
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
@@ -54,6 +60,7 @@ struct ChatRequest<'a> {
     stream: bool,
 }
 
+/// 聊天补全的响应体；`usage` 缺省时按空处理，兼容不返回用量统计的服务端。
 #[derive(Deserialize)]
 struct ChatResponse {
     choices: Vec<Choice>,
@@ -61,12 +68,14 @@ struct ChatResponse {
     usage: Option<Usage>,
 }
 
+/// 一个候选结果；`message` 与 `finish_reason` 都可能缺失，需容错解析。
 #[derive(Deserialize)]
 struct Choice {
     message: Option<ResponseMessage>,
     finish_reason: Option<String>,
 }
 
+/// 候选结果里的消息体：`content` 为正文，`reasoning_content` 为思维链（DeepSeek 扩展）。
 #[derive(Deserialize)]
 struct ResponseMessage {
     #[serde(default)]
@@ -75,6 +84,7 @@ struct ResponseMessage {
     reasoning_content: Option<String>,
 }
 
+/// token 用量统计；两个字段各自可选，缺失时按 0 计。
 #[derive(Deserialize, Default, Clone)]
 struct Usage {
     prompt_tokens: Option<u64>,
@@ -96,6 +106,7 @@ pub struct ChatOutcome {
     pub completion_tokens: u64,
 }
 
+/// OpenAI 兼容的聊天客户端，持有 HTTP 连接与请求参数（模型、温度、输出上限等）。
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -108,6 +119,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// 创建客户端并规范化 `base_url`、钳制参数。
+    ///
+    /// 参数：`base_url` 为服务地址（可带 `/v1` 或 `/chat/completions` 后缀）；`api_key` 为鉴权密钥；
+    /// `model` 为模型名；`temperature` 采样温度钳制到 `[0,2]`；`max_tokens` 为输出上限（0 表示不限）；
+    /// `thinking` 控制思维链开关；`timeout_secs` 为请求超时（至少 1 秒）。
+    /// 返回 `Result<Self>`，当 HTTP 客户端构建失败时返回错误。
     pub fn new(
         base_url: &str,
         api_key: &str,
@@ -125,6 +142,7 @@ impl Client {
             .trim_end_matches("/chat/completions")
             .to_string();
         Ok(Self {
+            // 超时同时作用于连接与读取，避免模型卡住时整个 harness 挂起。
             http: reqwest::Client::builder().timeout(timeout).build()?,
             base_url,
             api_key: api_key.to_string(),
@@ -135,10 +153,16 @@ impl Client {
         })
     }
 
+    /// 返回补全接口的完整 URL，即 `base_url` 拼接 `/chat/completions`。
     pub fn url(&self) -> String {
         format!("{}/chat/completions", self.base_url)
     }
 
+    /// 发起一次非流式聊天请求并解析首个候选结果。
+    ///
+    /// `messages` 为完整对话（含系统与用户消息）。返回 `ChatOutcome`：正文、思维链、
+    /// 结束原因与 token 用量。副作用：向服务端发送带 Bearer 鉴权的 POST 请求。
+    /// 错误条件：密钥为空、网络失败、非 2xx 状态码（附带截断的响应体）或无有效 JSON/候选。
     pub async fn chat(&self, messages: &[Message]) -> Result<ChatOutcome> {
         if self.api_key.trim().is_empty() {
             return Err(anyhow!(
@@ -149,7 +173,9 @@ impl Client {
             model: &self.model,
             messages,
             temperature: self.temperature,
+            // 0 表示"不限制输出"，此时省略字段，交由服务端决定默认上限。
             max_tokens: if self.max_tokens > 0 { Some(self.max_tokens) } else { None },
+            // DeepSeek 思维链开关必须是对象而非布尔值，故包装成 ThinkingParam。
             thinking: ThinkingParam { kind: if self.thinking { "enabled" } else { "disabled" } },
             stream: false,
         };
@@ -164,6 +190,7 @@ impl Client {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            // 只截取前 600 字符，避免错误体过大污染日志/反馈提示。
             let cut: String = text.chars().take(600).collect();
             return Err(anyhow!("server returned HTTP {status}: {cut}"));
         }

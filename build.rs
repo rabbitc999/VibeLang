@@ -6,6 +6,8 @@
 
 use std::fs;
 
+/// 构建脚本：从 `Cargo.lock` 提取 mlua 版本并在编译期注入环境变量，
+/// 供运行时上下文与 `sysinfo` 使用；同时注入固定的内嵌 Lua 版本。
 fn main() {
     // Re-run when the lockfile changes so a dependency bump stays in sync.
     println!("cargo:rerun-if-changed=Cargo.lock");

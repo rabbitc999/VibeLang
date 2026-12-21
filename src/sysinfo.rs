@@ -133,6 +133,7 @@ pub fn render(cfg: &Config) -> String {
 mod tests {
     use super::*;
 
+    /// 验证存在的命令能探测到输出、不存在的命令返回 `(unavailable)`。
     #[test]
     fn probe_returns_something() {
         let r = probe_first(&[("cmd", &["/C", "echo hello"])]);
