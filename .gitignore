@@ -1,6 +1,7 @@
 /target
 /build
 /results
+vibe/
 
 # --- 本地私有配置 / 密钥（绝不入库）---
 .env

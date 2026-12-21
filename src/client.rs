@@ -85,6 +85,11 @@ struct Usage {
 #[derive(Debug, Clone, Default)]
 pub struct ChatOutcome {
     pub text: String,
+    /// Full chain-of-thought text returned in `reasoning_content` (empty when
+    /// thinking is disabled or the model returns none). Kept verbatim so the
+    /// harness can persist and display how the model reasoned.
+    pub reasoning: String,
+    /// Number of characters in `reasoning` (kept for compact logging/compat).
     pub reasoning_chars: usize,
     pub finish_reason: Option<String>,
     pub prompt_tokens: u64,
@@ -170,9 +175,12 @@ impl Client {
             .next()
             .ok_or_else(|| anyhow!("response contained no choices"))?;
         let msg = choice.message.unwrap_or(ResponseMessage { content: None, reasoning_content: None });
+        let reasoning = msg.reasoning_content.unwrap_or_default();
+        let reasoning_chars = reasoning.chars().count();
         Ok(ChatOutcome {
             text: msg.content.unwrap_or_default(),
-            reasoning_chars: msg.reasoning_content.map(|r| r.chars().count()).unwrap_or(0),
+            reasoning,
+            reasoning_chars,
             finish_reason: choice.finish_reason,
             prompt_tokens: usage.prompt_tokens.unwrap_or(0),
             completion_tokens: usage.completion_tokens.unwrap_or(0),

@@ -63,7 +63,7 @@ impl Args {
             } else if let Some(rest) = a.strip_prefix("--") {
                 if let Some((k, v)) = rest.split_once('=') {
                     flags.insert(k.to_string(), v.to_string());
-                } else if matches!(rest, "bare" | "help" | "direct") {
+                } else if matches!(rest, "bare" | "help" | "direct" | "show-reasoning") {
                     bools.insert(rest.to_string());
                 } else if i + 1 < raw.len() && !raw[i + 1].starts_with("--") {
                     flags.insert(rest.to_string(), raw[i + 1].clone());
@@ -240,6 +240,40 @@ fn truncate(s: &str, max_chars: usize) -> String {
         out.push_str("...[truncated]");
     }
     out
+}
+
+/// 把 AI 的思维链（reasoning_content）写入产物目录，供事后查阅。
+/// 无内容时返回 false，且不留空文件，避免污染目录。
+fn save_reasoning(adir: &Path, reasoning: &str) -> bool {
+    if reasoning.trim().is_empty() {
+        return false;
+    }
+    let _ = std::fs::write(adir.join("reasoning.txt"), reasoning);
+    true
+}
+
+/// 在命令行展示思维链。full=false 时只显示前若干行预览，并提示完整文件位置。
+fn print_reasoning(reasoning: &str, full: bool, path: &Path) {
+    if reasoning.trim().is_empty() {
+        return;
+    }
+    let count = reasoning.chars().count();
+    println!("  --- AI thinking ({count} chars) ---");
+    let lines: Vec<&str> = reasoning.lines().collect();
+    if full {
+        for line in &lines {
+            println!("  | {}", truncate(line, 300));
+        }
+    } else {
+        for line in lines.iter().take(12) {
+            println!("  | {}", truncate(line, 300));
+        }
+        if lines.len() > 12 {
+            println!("  | ... ({} more lines)", lines.len() - 12);
+        }
+        println!("  full chain-of-thought saved to: {}", path.display());
+    }
+    println!("  --- /AI thinking ---");
 }
 
 // ---------------------------------------------------------------------------
@@ -593,6 +627,8 @@ async fn run_case_api(
 
         let raw = outcome.text.clone();
         let _ = std::fs::write(adir.join("response.txt"), &raw);
+        // 保存本轮 AI 思维链全文，供事后查阅（批量评测不打印到终端）。
+        let _ = save_reasoning(&adir, &outcome.reasoning);
 
         let ev = evaluate(cfg, &raw, &adir, Some(&case.expected_stdout), &case.stdin).await;
 
@@ -641,6 +677,7 @@ async fn run_case_api(
         let last = out_dir.join(format!("attempt_{attempts}"));
         for f in [
             "response.txt",
+            "reasoning.txt",
             "feedback.txt",
             "tests.json",
             "tests_report.json",
@@ -885,12 +922,13 @@ fn write_round(
             unresolved.iter().map(|r| format!("`{}` ({})", r.id, r.status)).collect::<Vec<_>>().join(", ")
         }
     ));
-    md.push_str("| case | first attempt | final | attempts | files | AI tests | self-test | total ms | tokens in/out | final status | note |\n");
-    md.push_str("|---|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("| case | first attempt | final | attempts | files | AI tests | self-test | total ms | tokens in/out | reasoning chars | final status | note |\n");
+    md.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for r in results {
         let note = truncate(&r.reason.replace('|', "\\|").replace('\n', " "), 150);
+        let reasoning_chars: usize = r.attempt_log.iter().map(|a| a.reasoning_chars).sum();
         md.push_str(&format!(
-            "| {} | {} | {} | {}/{} | {} | {} | {} | {} | {}/{} | {} | {} |\n",
+            "| {} | {} | {} | {}/{} | {} | {} | {} | {} | {}/{} | {} | {} | {} |\n",
             r.id,
             if r.first_attempt_pass { "pass" } else { "fail" },
             if r.pass { "pass" } else { "fail" },
@@ -902,10 +940,12 @@ fn write_round(
             r.total_latency_ms,
             r.total_prompt_tokens,
             r.total_completion_tokens,
+            reasoning_chars,
             r.status,
             note
         ));
     }
+    md.push_str("\n> Full chain-of-thought for each attempt is saved under `attempt_N/reasoning.txt` in the case directory (when thinking is on).\n");
     if !unresolved.is_empty() {
         md.push_str("\n> Some cases still failed after using all attempts. Adjust the prompt (see `[prompts]` in `config.toml`) and run the round again.\n");
     }
@@ -989,6 +1029,9 @@ TARGET / MODE
   --python <path>            Python executable       (config: target.python; absolute paths OK)
   --rustc <path>             rustc executable        (config: target.rustc; absolute paths OK)
   --bare                     baseline: send only the raw request, no system prompt
+  --show-reasoning           print the full AI chain-of-thought (reasoning_content) to the console;
+                             without it only a preview is shown, and the full text is always saved to
+                             vibe/<stamp>/attempt_N/reasoning.txt
   --direct                   OPT-IN: model answers in plain text directly, NO code generation, NO
                              compile/run/verify — fast but UNVERIFIED, answers may be wrong. Use with
                              care. In REPL use /direct [on|off] to toggle mid-session.
@@ -1056,7 +1099,7 @@ fn config_summary(cfg: &Config) -> String {
 /// There is NO verification here — the answer may be wrong, use with care.
 /// Kept deliberately separate from `run_request` so the default behaviour is
 /// untouched. Shared by `run --direct` and `repl`'s `/direct`.
-async fn direct_answer(cfg: &Config, client: &Client, request: &str, bare: bool) -> Result<()> {
+async fn direct_answer(cfg: &Config, client: &Client, request: &str, bare: bool, show_reasoning: bool) -> Result<()> {
     let messages = if bare {
         // Baseline escape hatch: literally just the raw request.
         vec![Message::user(request.to_string())]
@@ -1068,6 +1111,11 @@ async fn direct_answer(cfg: &Config, client: &Client, request: &str, bare: bool)
     let started = Instant::now();
     let outcome = client.chat(&messages).await?;
     let latency_ms = started.elapsed().as_millis() as u64;
+
+    // 思维链只打印到命令行（direct 模式刻意不落盘任何产物）。
+    if show_reasoning {
+        print_reasoning(&outcome.reasoning, true, Path::new("(direct: not saved)"));
+    }
 
     // Print the reply verbatim — this mode's entire point is "just the answer".
     println!("{}", outcome.text.trim_end());
@@ -1086,6 +1134,7 @@ async fn run_request(
     request: &str,
     bare: bool,
     dir: &Path,
+    show_reasoning: bool,
 ) -> Result<bool> {
     let total_attempts = cfg.attempts();
     // Ad-hoc case: no hidden expected output. Correctness is checked by the
@@ -1110,6 +1159,12 @@ async fn run_request(
         let outcome = client.chat(&messages).await?;
         let latency_ms = started.elapsed().as_millis() as u64;
         std::fs::write(adir.join("response.txt"), &outcome.text)?;
+
+        // 保存并展示 AI 思维链（reasoning_content）。
+        let reasoning_path = adir.join("reasoning.txt");
+        if save_reasoning(&adir, &outcome.reasoning) {
+            print_reasoning(&outcome.reasoning, show_reasoning, &reasoning_path);
+        }
 
         let ev = evaluate(cfg, &outcome.text, &adir, None, "").await;
         println!("  latency: {latency_ms} ms   tokens: {}/{}", outcome.prompt_tokens, outcome.completion_tokens);
@@ -1196,7 +1251,7 @@ async fn cmd_run(args: &Args) -> Result<()> {
     if args.has("direct") {
         println!("{}", config_summary(&cfg));
         println!("request: {request}");
-        return direct_answer(&cfg, &client, &request, bare).await;
+        return direct_answer(&cfg, &client, &request, bare, args.has("show-reasoning")).await;
     }
 
     let stamp = now_unix();
@@ -1207,7 +1262,7 @@ async fn cmd_run(args: &Args) -> Result<()> {
     println!("request: {request}");
     println!("artifacts: {}", dir.display());
 
-    let success = run_request(&cfg, &client, &request, bare, &dir).await?;
+    let success = run_request(&cfg, &client, &request, bare, &dir, args.has("show-reasoning")).await?;
 
     if success {
         println!();
@@ -1360,7 +1415,7 @@ async fn cmd_repl(args: &Args) -> Result<()> {
             println!();
             if direct {
                 // Direct mode: no artifacts, no verification — just the answer.
-                if let Err(e) = direct_answer(&cfg, &client, &request, bare).await {
+                if let Err(e) = direct_answer(&cfg, &client, &request, bare, args.has("show-reasoning")).await {
                     eprintln!("\nerror: {e:#}");
                 }
                 println!();
@@ -1374,7 +1429,7 @@ async fn cmd_repl(args: &Args) -> Result<()> {
             }
             println!("{}", config_summary(&cfg));
             println!("artifacts: {}", dir.display());
-            match run_request(&cfg, &client, &request, bare, &dir).await {
+            match run_request(&cfg, &client, &request, bare, &dir, args.has("show-reasoning")).await {
                 Ok(true) => println!(),
                 Ok(false) => println!(
                     "\n未通过：已用完 {} 次机会（含首次生成与自动修复）。artifacts: {}",
