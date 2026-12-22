@@ -429,3 +429,9 @@ VibeLang/
 - Lua 运行时是宿主内嵌进程：`debug` 等未禁用库仍可用但未在提示词中允许；长时运行靠指令钩子超时。Python/Rust 仍是本机进程，**尚未做容器/沙箱隔离**。
 - 工具链支持任意路径；`rustc` 需要目标机有可用链接器（MSVC/mingw 由 rustup 配置），`python` 需 CPython 3.12 左右版本。
 - 提示词与代码解耦：六份提示词、测试块契约、校验开关都在 `config.toml` / `prompts/`，可直接复制新版本做 A/B 迭代。
+
+---
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)，Copyright (c) 2026 小兔糖糖_OvO (rabbitc999)。可自由使用、修改与再分发，但请保留版权与许可声明。
