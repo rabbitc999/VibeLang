@@ -2,6 +2,7 @@
 /build
 /results
 vibe/
+__pycache__/
 
 # --- 本地私有配置 / 密钥（绝不入库）---
 .env
